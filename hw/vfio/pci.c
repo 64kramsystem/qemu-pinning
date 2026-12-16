@@ -1450,22 +1450,38 @@ uint32_t vfio_pci_read_config(PCIDevice *pdev, uint32_t addr, int len)
     return val;
 }
 
-void vfio_pci_write_config(PCIDevice *pdev,
-                           uint32_t addr, uint32_t val, int len)
+static void vfio_pci_write_config_hw(VFIOPCIDevice *vdev, uint32_t addr,
+                                     uint32_t val, int len)
 {
-    VFIOPCIDevice *vdev = VFIO_PCI_DEVICE(pdev);
-    VFIODevice *vbasedev = &vdev->vbasedev;
     uint32_t val_le = cpu_to_le32(val);
     int ret;
-
-    trace_vfio_pci_write_config(vdev->vbasedev.name, addr, val, len);
 
     /* Write everything to VFIO, let it filter out what we can't write */
     ret = vfio_pci_config_space_write(vdev, addr, len, &val_le);
     if (ret != len) {
         error_report("%s(%s, 0x%x, 0x%x, 0x%x) failed: %s",
-                     __func__, vbasedev->name, addr, val, len,
+                     __func__, vdev->vbasedev.name, addr, val, len,
                     strwriteerror(ret));
+    }
+}
+
+void vfio_pci_write_config(PCIDevice *pdev,
+                           uint32_t addr, uint32_t val, int len)
+{
+    VFIOPCIDevice *vdev = VFIO_PCI_DEVICE(pdev);
+    bool disable_mem = range_covers_byte(addr, len, PCI_COMMAND) &&
+        (pdev->config[PCI_COMMAND] & PCI_COMMAND_MEMORY) &&
+        !((val >> (8 * (PCI_COMMAND - addr))) & PCI_COMMAND_MEMORY);
+
+    trace_vfio_pci_write_config(vdev->vbasedev.name, addr, val, len);
+
+    /*
+     * Clearing memory decoding invalidates VFIO's BAR mappings. Remove
+     * the KVM slots first, or another vCPU can fault on an invalid mapping.
+     * When enabling decoding, the hardware must be ready before the slots.
+     */
+    if (!disable_mem) {
+        vfio_pci_write_config_hw(vdev, addr, val, len);
     }
 
     /* MSI/MSI-X Enabling/Disabling */
@@ -1522,6 +1538,10 @@ void vfio_pci_write_config(PCIDevice *pdev,
     } else {
         /* Write everything to QEMU to keep emulated bits correct */
         pci_default_write_config(pdev, addr, val, len);
+    }
+
+    if (disable_mem) {
+        vfio_pci_write_config_hw(vdev, addr, val, len);
     }
 }
 
