@@ -24,6 +24,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/coroutine-tls.h"
+#include "qemu/error-report.h"
 #include "qapi/error.h"
 #include "exec/gdbstub.h"
 #include "accel/accel-cpu-ops.h"
@@ -653,6 +654,8 @@ const AccelOpsClass *cpus_get_accel(void)
 void qemu_init_vcpu(CPUState *cpu)
 {
     MachineState *ms = MACHINE(qdev_get_machine());
+    MachineClass *mc = MACHINE_GET_CLASS(ms);
+    unsigned int index = cpu->cpu_index;
 
     cpu->nr_threads =  ms->smp.threads;
     cpu->stopped = true;
@@ -668,6 +671,23 @@ void qemu_init_vcpu(CPUState *cpu)
     /* accelerators all implement the AccelOpsClass */
     g_assert(cpus_accel != NULL && cpus_accel->create_vcpu_thread != NULL);
     cpus_accel->create_vcpu_thread(cpu);
+
+    if (index < ARRAY_SIZE(mc->vcpu_affinity) &&
+        mc->vcpu_affinity[index] != -1) {
+        int affinity = mc->vcpu_affinity[index];
+        cpu_set_t cpuset;
+        int err;
+
+        CPU_ZERO(&cpuset);
+        CPU_SET(affinity, &cpuset);
+        err = pthread_setaffinity_np(cpu->thread->thread, sizeof(cpuset),
+                                     &cpuset);
+        if (err) {
+            error_report("Failed to pin vCPU %u to host CPU %d: %s",
+                         index, affinity, strerror(err));
+            exit(EXIT_FAILURE);
+        }
+    }
 
     while (!cpu->created) {
         qemu_cond_wait(&qemu_cpu_cond, &bql);

@@ -23,6 +23,7 @@
 #include "qapi/qapi-commands-machine.h"
 #include "qemu/madvise.h"
 #include "qom/compat-properties.h"
+#include "qemu/config-file.h"
 #include "qom/object_interfaces.h"
 #include "system/cpus.h"
 #include "system/system.h"
@@ -1062,6 +1063,36 @@ out:
     return r;
 }
 
+static int vcpu_parse(void *opaque, QemuOpts *opts, Error **errp)
+{
+    MachineState *ms = opaque;
+    MachineClass *mc = MACHINE_GET_CLASS(ms);
+    uint64_t vcpu = qemu_opt_get_number(opts, "vcpunum", 0);
+    uint64_t affinity = qemu_opt_get_number(opts, "affinity", 0);
+
+    if (vcpu >= ms->smp.max_cpus || vcpu >= ARRAY_SIZE(mc->vcpu_affinity)) {
+        error_setg(errp, "vCPU index %" PRIu64 " is out of range", vcpu);
+        return -1;
+    }
+    if (affinity >= CPU_SETSIZE) {
+        error_setg(errp, "Host CPU index %" PRIu64 " is out of range",
+                   affinity);
+        return -1;
+    }
+    if (mc->vcpu_affinity[vcpu] != -1) {
+        error_setg(errp, "Duplicate affinity for vCPU %" PRIu64, vcpu);
+        return -1;
+    }
+
+    mc->vcpu_affinity[vcpu] = affinity;
+    return 0;
+}
+
+void parse_vcpu_opts(MachineState *ms)
+{
+    qemu_opts_foreach(qemu_find_opts("vcpu-opts"), vcpu_parse, ms, &error_fatal);
+}
+
 static void machine_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -1078,6 +1109,9 @@ static void machine_class_init(ObjectClass *oc, const void *data)
      * 4Tb+ DIMM size.
      */
     mc->smbios_memory_device_size = 2 * TiB;
+
+    for (int i = 0; i < CPU_SETSIZE; i++)
+        mc->vcpu_affinity[i] = -1;
 
     /* numa node memory size aligned on 8MB by default.
      * On Linux, each node's border has to be 8MB aligned
